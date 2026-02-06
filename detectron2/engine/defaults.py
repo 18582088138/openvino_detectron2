@@ -43,6 +43,7 @@ from detectron2.utils.env import seed_all_rng
 from detectron2.utils.events import CommonMetricPrinter, JSONWriter, TensorboardXWriter
 from detectron2.utils.file_io import PathManager
 from detectron2.utils.logger import setup_logger
+from detectron2.structures import Boxes, ImageList, Instances
 
 from . import hooks
 from .train_loop import AMPTrainer, SimpleTrainer, TrainerBase
@@ -347,10 +348,51 @@ class DefaultPredictor:
             image.to(self.cfg.MODEL.DEVICE)
 
             inputs = {"image": image, "height": height, "width": width}
-
             predictions = self.model([inputs])[0]
             return predictions
+        
+    def export_onnx(self, original_image, onnx_path="maskdino.onnx", input_shape=(1, 3, 800, 1333)):
+        """
+        Export the model to ONNX format.
+        Args:
+            images_tensor (torch.Tensor): input tensor of shape [B, C, H, W].
+            onnx_path (str): path to save the exported ONNX model.
+            input_shape (tuple): shape of the input tensor for ONNX export.
+        """
+        self.model.eval()
+        if self.input_format == "RGB":
+            # whether the model expects BGR inputs or RGB
+            original_image = original_image[:, :, ::-1]
+        height, width = original_image.shape[:2]
+        image = self.aug.get_transform(original_image).apply_image(original_image)
+        image = torch.as_tensor(image.astype("float32").transpose(2, 0, 1))
+        inputs = {"image": image, "height": height, "width": width}
+        self.model.export_onnx([inputs], onnx_path=onnx_path, input_shape=input_shape)
+        print(f"[Info] Exported model to ONNX: {onnx_path}")
 
+    def ov_inference(self, ov_model, original_image):
+        """
+        Perform inference using OpenVINO compiled model.
+        Args:
+            ov_model: OpenVINO compiled model.
+            images_tensor (torch.Tensor): input tensor of shape [B, C, H, W].
+        Returns:
+            predictions (dict): the output of the model.
+        """
+        
+        if self.input_format == "RGB":
+            # whether the model expects BGR inputs or RGB
+            original_image = original_image[:, :, ::-1]
+        height, width = original_image.shape[:2]
+        image = self.aug.get_transform(original_image).apply_image(original_image)
+        image = torch.as_tensor(image.astype("float32").transpose(2, 0, 1))
+        image.to(self.cfg.MODEL.DEVICE)
+
+        inputs = {"image": image, "height": height, "width": width}
+
+        print("[Debug] ov image shape:", image.shape)
+        predictions = self.model.ov_inference(ov_model, [inputs])
+        return predictions
 
 class DefaultTrainer(TrainerBase):
     """
